@@ -6,22 +6,44 @@ export function createPrayerCard(item) {
   const card = document.createElement('div');
   card.className = 'prayer-card';
 
+  const label = document.createElement('div');
+  label.className = 'card-label';
+  label.textContent = 'Intercessory Prayer';
+  card.appendChild(label);
+
   // esv_verse = verse text, esv_ref = "Book Chapter:Verse" (separate fields)
-  let verseHtml = '';
   if (item.esv_verse) {
-    verseHtml = `
-            <blockquote class="verse">${item.esv_verse}</blockquote>
-            ${item.esv_ref ? `<cite class="verse-ref">— ${item.esv_ref}</cite>` : ''}
-        `;
+    const verse = document.createElement('blockquote');
+    verse.className = 'verse';
+    verse.textContent = item.esv_verse;
+    card.appendChild(verse);
+
+    if (item.esv_ref) {
+      const ref = document.createElement('cite');
+      ref.className = 'verse-ref';
+      ref.textContent = `— ${item.esv_ref}`;
+      card.appendChild(ref);
+    }
   }
 
-  card.innerHTML = `
-    <div class="card-label">Intercessory Prayer</div>
-    ${verseHtml}
-    ${item.reflection ? `<p class="reflection">${item.reflection}</p>` : ''}
-    <p class="prayer-text">${item.prayer || ''}</p>
-    ${item.amen ? `<p class="prayer-amen">${item.amen}</p>` : ''}
-  `;
+  if (item.reflection) {
+    const reflection = document.createElement('p');
+    reflection.className = 'reflection';
+    reflection.textContent = item.reflection;
+    card.appendChild(reflection);
+  }
+
+  const prayer = document.createElement('p');
+  prayer.className = 'prayer-text';
+  prayer.textContent = item.prayer || '';
+  card.appendChild(prayer);
+
+  if (item.amen) {
+    const amen = document.createElement('p');
+    amen.className = 'prayer-amen';
+    amen.textContent = item.amen;
+    card.appendChild(amen);
+  }
 
   return card;
 }

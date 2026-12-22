@@ -146,12 +146,20 @@ function renderLoading() {
 
 function renderError(message) {
   const content = document.getElementById('content');
-  content.innerHTML = `
-    <div class="error-box">
-      <strong>Something went wrong</strong>
-      <p>${message}</p>
-    </div>
-  `;
+  content.textContent = '';
+
+  const box = document.createElement('div');
+  box.className = 'error-box';
+
+  const heading = document.createElement('strong');
+  heading.textContent = 'Something went wrong';
+  box.appendChild(heading);
+
+  const body = document.createElement('p');
+  body.textContent = message;
+  box.appendChild(body);
+
+  content.appendChild(box);
 }
 
 function renderPrayers(prayers) {

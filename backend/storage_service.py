@@ -13,9 +13,31 @@ logger = logging.getLogger(__name__)
 # Base data directory: backend/data
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.getenv("INTERCEDE_DATA_DIR", os.path.join(_BASE_DIR, "data"))
+MAX_RECORD_FILES = max(1, int(os.getenv("INTERCEDE_MAX_RECORDS", "500")))
+MAX_EXPORT_BYTES = max(1024 * 1024, int(os.getenv("INTERCEDE_MAX_EXPORT_BYTES", str(25 * 1024 * 1024))))
 
 
-def record_prayers(prayers: list[dict], model: str = "gpt-5-mini") -> dict:
+def _prune_old_records() -> None:
+    """Keep at most MAX_RECORD_FILES prayer JSON files in DATA_DIR, removing the oldest."""
+    if not os.path.exists(DATA_DIR):
+        return
+    entries = [
+        entry
+        for entry in os.scandir(DATA_DIR)
+        if entry.is_file() and entry.name.startswith("prayers_") and entry.name.endswith(".json")
+    ]
+    if len(entries) <= MAX_RECORD_FILES:
+        return
+    entries.sort(key=lambda e: e.name)
+    for old_entry in entries[: len(entries) - MAX_RECORD_FILES]:
+        try:
+            os.remove(old_entry.path)
+            logger.info("Pruned old prayer record: %s", old_entry.name)
+        except OSError as e:
+            logger.warning("Failed to prune old record %s: %s", old_entry.path, e)
+
+
+def record_prayers(prayers: list[dict], model: str = "gpt-6.1-terra") -> dict:
     """
     Records a batch of generated prayers into a dedicated JSON file named
     with the date and time down to the millisecond:
@@ -58,6 +80,7 @@ def record_prayers(prayers: list[dict], model: str = "gpt-5-mini") -> dict:
             json.dump(batch_record, f, indent=2, ensure_ascii=False)
 
         logger.info("Successfully recorded %d prayers to %s", len(enhanced_prayers), file_path)
+        _prune_old_records()
 
     except Exception as e:
         logger.exception("Failed to write prayers to JSON file %s: %s", file_path, e)
@@ -132,7 +155,8 @@ def get_record_path(filename: str) -> str | None:
 
 def create_zip_archive() -> bytes:
     """
-    Packs all prayer JSON records into an in-memory zip archive.
+    Packs prayer JSON records (newest first, up to MAX_EXPORT_BYTES uncompressed)
+    into an in-memory zip archive.
     """
     import io
     import zipfile
@@ -140,11 +164,26 @@ def create_zip_archive() -> bytes:
     if not os.path.exists(DATA_DIR):
         return b""
 
+    entries = [
+        entry
+        for entry in os.scandir(DATA_DIR)
+        if entry.is_file() and entry.name.startswith("prayers_") and entry.name.endswith(".json")
+    ]
+    if not entries:
+        return b""
+
+    entries.sort(key=lambda e: e.name, reverse=True)
+
     buf = io.BytesIO()
+    total_bytes = 0
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zip_file:
-        for entry in os.scandir(DATA_DIR):
-            if entry.is_file() and entry.name.startswith("prayers_") and entry.name.endswith(".json"):
-                zip_file.write(entry.path, arcname=entry.name)
+        for entry in entries:
+            size = entry.stat().st_size
+            if total_bytes + size > MAX_EXPORT_BYTES:
+                logger.warning("ZIP export reached %d-byte limit; truncating older records.", MAX_EXPORT_BYTES)
+                break
+            zip_file.write(entry.path, arcname=entry.name)
+            total_bytes += size
     buf.seek(0)
     return buf.getvalue()
 

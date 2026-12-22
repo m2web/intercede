@@ -3,11 +3,14 @@ app.py — FastAPI backend for Intercede.
 Fetches top news headlines and generates Reformed Christian intercessory prayers.
 """
 
+from collections import defaultdict, deque
 import logging
 import os
+import secrets
+import threading
 import time
 
-from fastapi import FastAPI, HTTPException, Header, Query, Response, Security
+from fastapi import FastAPI, HTTPException, Header, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -22,21 +25,53 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Admin secret key for private admin endpoints (optional in development, recommended in production)
+# Admin secret key for private admin endpoints (required to access /api/records*)
 ADMIN_KEY = os.getenv("ADMIN_KEY", "")
 
 
-def _verify_admin_access(key: str | None, x_admin_key: str | None):
+def _verify_admin_access(x_admin_key: str | None):
     expected_key = os.getenv("ADMIN_KEY", "").strip()
-    if expected_key:
-        provided = (key or x_admin_key or "").strip()
-        if provided != expected_key:
-            raise HTTPException(status_code=403, detail="Forbidden: Invalid admin credentials.")
+    if not expected_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Admin endpoints are disabled: ADMIN_KEY is not configured.",
+        )
+    provided = (x_admin_key or "").strip()
+    if not secrets.compare_digest(provided, expected_key):
+        raise HTTPException(status_code=403, detail="Forbidden: Invalid admin credentials.")
 
 # ── In-memory prayer cache (30-minute TTL) ─────────────────
 CACHE_TTL_SECONDS = 30 * 60  # 30 minutes
 _prayer_cache: dict | None = None
 _cache_timestamp: float = 0.0
+_cache_lock = threading.Lock()
+
+# ── Simple in-memory sliding-window rate limiter ───────────
+_rate_limit_lock = threading.Lock()
+_rate_limit_hits: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+
+
+def _get_client_ip(request: Request) -> str:
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _enforce_rate_limit(request: Request, bucket: str, max_requests: int, window_seconds: int = 60):
+    now = time.monotonic()
+    key = (_get_client_ip(request), bucket)
+    with _rate_limit_lock:
+        hits = _rate_limit_hits[key]
+        cutoff = now - window_seconds
+        while hits and hits[0] < cutoff:
+            hits.popleft()
+        if len(hits) >= max_requests:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please try again later.",
+            )
+        hits.append(now)
 
 app = FastAPI(
     title="Intercede API",
@@ -44,19 +79,37 @@ app = FastAPI(
     version="1.0.0",
 )
 
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "https://intercede-frontend.onrender.com",  # Render frontend
+    "https://intercede-now.org",                # Custom domain
+    "https://www.intercede-now.org",            # Custom domain (www)
+]
+_cors_origins_env = os.getenv("CORS_ORIGINS", "").strip()
+CORS_ORIGINS = (
+    [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
+    if _cors_origins_env
+    else _DEFAULT_CORS_ORIGINS
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:3000",
-        "https://intercede-frontend.onrender.com",  # Render frontend
-        "https://intercede-now.org",                # Custom domain
-        "https://www.intercede-now.org",            # Custom domain (www)
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET"],
+    allow_headers=["Content-Type", "X-Admin-Key"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    return response
 
 
 class HealthResponse(BaseModel):
@@ -71,7 +124,7 @@ def health_check():
 
 
 @app.get("/api/prayers")
-def get_prayers():
+def get_prayers(request: Request):
     """
     Fetch top 3 news headlines and generate an intercessory prayer for each.
 
@@ -84,49 +137,63 @@ def get_prayers():
     """
     global _prayer_cache, _cache_timestamp
 
-    # Serve from cache if still fresh
+    _enforce_rate_limit(request, bucket="prayers", max_requests=30, window_seconds=60)
+
+    # Fast path: serve from cache if still fresh
     age = time.time() - _cache_timestamp
     if _prayer_cache is not None and age < CACHE_TTL_SECONDS:
         remaining = int(CACHE_TTL_SECONDS - age)
         logger.info("Serving cached prayers (%d s remaining)", remaining)
         return _prayer_cache
 
-    # Cache miss or expired — fetch fresh data
-    try:
-        headlines = news_service.fetch_top_headlines(count=3)
-        if not headlines:
-            logger.error("news_service returned 0 headlines — returning 503")
-            raise HTTPException(status_code=503, detail="Could not fetch news headlines.")
-        logger.info("Fetched %d headlines, generating prayers…", len(headlines))
-        prayers = prayer_service.generate_prayers(headlines)
+    # Serialize cache refresh to prevent concurrent OpenAI call stampedes
+    with _cache_lock:
+        age = time.time() - _cache_timestamp
+        if _prayer_cache is not None and age < CACHE_TTL_SECONDS:
+            remaining = int(CACHE_TTL_SECONDS - age)
+            logger.info("Serving cached prayers (%d s remaining)", remaining)
+            return _prayer_cache
 
-        # Automatically record generated prayers to daily JSON file on disk
-        batch = storage_service.record_prayers(prayers, model=prayer_service.get_model())
-        recorded_prayers = batch.get("prayers", prayers)
-        response = {"prayers": recorded_prayers}
+        # Cache miss or expired — fetch fresh data
+        try:
+            headlines = news_service.fetch_top_headlines(count=3)
+            if not headlines:
+                logger.error("news_service returned 0 headlines — returning 503")
+                raise HTTPException(status_code=503, detail="Could not fetch news headlines.")
+            logger.info("Fetched %d headlines, generating prayers…", len(headlines))
+            prayers = prayer_service.generate_prayers(headlines)
 
-        # Store in cache
-        _prayer_cache = response
-        _cache_timestamp = time.time()
-        logger.info("Prayers cached for %d seconds", CACHE_TTL_SECONDS)
+            # Automatically record generated prayers to daily JSON file on disk
+            batch = storage_service.record_prayers(prayers, model=prayer_service.get_model())
+            recorded_prayers = batch.get("prayers", prayers)
+            response = {"prayers": recorded_prayers}
 
-        return response
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Unhandled error in get_prayers")
-        raise HTTPException(status_code=500, detail=f"Error generating prayers: {str(e)}")
+            # Store in cache
+            _prayer_cache = response
+            _cache_timestamp = time.time()
+            logger.info("Prayers cached for %d seconds", CACHE_TTL_SECONDS)
+
+            return response
+        except HTTPException:
+            raise
+        except Exception:
+            logger.exception("Unhandled error in get_prayers")
+            raise HTTPException(
+                status_code=500,
+                detail="Unable to generate prayers right now. Please try again later.",
+            )
 
 
 @app.get("/api/records", include_in_schema=False)
 def get_recorded_batches(
-    key: str | None = Query(None),
+    request: Request,
     x_admin_key: str | None = Header(None),
 ):
     """
     Private endpoint: List all recorded prayer JSON batches stored on the server.
     """
-    _verify_admin_access(key, x_admin_key)
+    _enforce_rate_limit(request, bucket="admin", max_requests=20, window_seconds=60)
+    _verify_admin_access(x_admin_key)
     records = storage_service.list_records()
     return {
         "count": len(records),
@@ -136,13 +203,14 @@ def get_recorded_batches(
 
 @app.get("/api/records/export.zip", include_in_schema=False)
 def export_all_records_zip(
-    key: str | None = Query(None),
+    request: Request,
     x_admin_key: str | None = Header(None),
 ):
     """
     Private endpoint: Download all recorded prayer JSON files as a single ZIP archive.
     """
-    _verify_admin_access(key, x_admin_key)
+    _enforce_rate_limit(request, bucket="admin", max_requests=10, window_seconds=60)
+    _verify_admin_access(x_admin_key)
     zip_bytes = storage_service.create_zip_archive()
     if not zip_bytes:
         raise HTTPException(status_code=404, detail="No recorded prayer files found to export.")
@@ -159,14 +227,15 @@ def export_all_records_zip(
 @app.get("/api/records/{filename}", include_in_schema=False)
 def get_single_record(
     filename: str,
+    request: Request,
     download: bool = False,
-    key: str | None = Query(None),
     x_admin_key: str | None = Header(None),
 ):
     """
     Private endpoint: View or download a specific recorded JSON file by its filename.
     """
-    _verify_admin_access(key, x_admin_key)
+    _enforce_rate_limit(request, bucket="admin", max_requests=20, window_seconds=60)
+    _verify_admin_access(x_admin_key)
     record_path = storage_service.get_record_path(filename)
     if not record_path:
         raise HTTPException(status_code=404, detail=f"Record file '{filename}' not found.")
