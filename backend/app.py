@@ -42,8 +42,12 @@ def _verify_admin_access(x_admin_key: str | None):
 
 # ── In-memory prayer cache (30-minute TTL) ─────────────────
 CACHE_TTL_SECONDS = 30 * 60  # 30 minutes
+CACHE_FAILURE_COOLDOWN_SECONDS = 30  # Cooldown after upstream refresh failure
 _prayer_cache: dict | None = None
 _cache_timestamp: float = 0.0
+_last_failure_timestamp: float = 0.0
+_last_failure_status: int = 503
+_last_failure_detail: str = "Unable to generate prayers right now. Please try again later."
 _cache_lock = threading.Lock()
 
 # ── Simple in-memory sliding-window rate limiter ───────────
@@ -164,23 +168,33 @@ def get_prayers(request: Request):
       title, link, source, published, esv_verse, reflection, prayer
     """
     global _prayer_cache, _cache_timestamp
+    global _last_failure_timestamp, _last_failure_status, _last_failure_detail
 
     _enforce_rate_limit(request, bucket="prayers", max_requests=30, window_seconds=60)
 
     # Fast path: serve from cache if still fresh
-    age = time.time() - _cache_timestamp
+    now = time.time()
+    age = now - _cache_timestamp
     if _prayer_cache is not None and age < CACHE_TTL_SECONDS:
         remaining = int(CACHE_TTL_SECONDS - age)
         logger.info("Serving cached prayers (%d s remaining)", remaining)
         return _prayer_cache
 
+    # Fast path: fail fast during upstream failure cooldown
+    if now - _last_failure_timestamp < CACHE_FAILURE_COOLDOWN_SECONDS:
+        raise HTTPException(status_code=_last_failure_status, detail=_last_failure_detail)
+
     # Serialize cache refresh to prevent concurrent OpenAI call stampedes
     with _cache_lock:
-        age = time.time() - _cache_timestamp
+        now = time.time()
+        age = now - _cache_timestamp
         if _prayer_cache is not None and age < CACHE_TTL_SECONDS:
             remaining = int(CACHE_TTL_SECONDS - age)
             logger.info("Serving cached prayers (%d s remaining)", remaining)
             return _prayer_cache
+
+        if now - _last_failure_timestamp < CACHE_FAILURE_COOLDOWN_SECONDS:
+            raise HTTPException(status_code=_last_failure_status, detail=_last_failure_detail)
 
         # Cache miss or expired — fetch fresh data
         try:
@@ -196,19 +210,26 @@ def get_prayers(request: Request):
             recorded_prayers = batch.get("prayers", prayers)
             response = {"prayers": recorded_prayers}
 
-            # Store in cache
+            # Store in cache and clear any prior failure cooldown
             _prayer_cache = response
             _cache_timestamp = time.time()
+            _last_failure_timestamp = 0.0
             logger.info("Prayers cached for %d seconds", CACHE_TTL_SECONDS)
 
             return response
-        except HTTPException:
+        except HTTPException as exc:
+            _last_failure_timestamp = time.time()
+            _last_failure_status = exc.status_code
+            _last_failure_detail = str(exc.detail)
             raise
         except Exception:
             logger.exception("Unhandled error in get_prayers")
+            _last_failure_timestamp = time.time()
+            _last_failure_status = 500
+            _last_failure_detail = "Unable to generate prayers right now. Please try again later."
             raise HTTPException(
-                status_code=500,
-                detail="Unable to generate prayers right now. Please try again later.",
+                status_code=_last_failure_status,
+                detail=_last_failure_detail,
             )
 
 

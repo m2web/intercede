@@ -189,17 +189,29 @@ def create_zip_archive() -> bytes:
 
         buf = io.BytesIO()
         total_bytes = 0
+        files_added = 0
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zip_file:
             for entry in entries:
                 try:
                     size = entry.stat().st_size
+                    if size > MAX_EXPORT_BYTES:
+                        logger.warning(
+                            "Skipping oversized record %s (%d bytes > %d-byte export limit).",
+                            entry.name,
+                            size,
+                            MAX_EXPORT_BYTES,
+                        )
+                        continue
                     if total_bytes + size > MAX_EXPORT_BYTES:
                         logger.warning("ZIP export reached %d-byte limit; truncating older records.", MAX_EXPORT_BYTES)
                         break
                     zip_file.write(entry.path, arcname=entry.name)
                     total_bytes += size
+                    files_added += 1
                 except FileNotFoundError:
                     continue
+        if files_added == 0:
+            return b""
         buf.seek(0)
         return buf.getvalue()
 
