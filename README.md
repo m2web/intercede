@@ -15,7 +15,7 @@ sequenceDiagram
     participant FE as Frontend<br/>(Vite - localhost:5173)
     participant BE as Backend<br/>(FastAPI - localhost:8000)
     participant RSS as Google News<br/>RSS Feed
-    participant AI as OpenAI<br/>gpt-5-mini
+    participant AI as OpenAI<br/>gpt-6.1-terra
 
     User->>FE: Click "Generate Prayers"
     FE->>BE: GET /api/prayers
@@ -38,6 +38,7 @@ intercede/
 |   +-- news_service.py   # Google News RSS -> top 3 headlines
 |   +-- prayer_service.py # OpenAI -> Reformed prayers
 |   +-- requirements.txt
+|   +-- requirements.lock # Pinned backend dependencies
 +-- frontend/             # Vite (vanilla JS)
 |   +-- dist/             # Production build output
 |   +-- public/           # Static assets
@@ -77,10 +78,11 @@ cp .env.example .env
 
 **.env variables:**
 
-| Variable         | Required | Default       | Description                   |
-| ---              | ---      | ---           | ---                           |
-| `OPENAI_API_KEY` | Yes      | --            | Your OpenAI API key           |
-| `OPENAI_MODEL`   | No       | `gpt-5-mini`  | Override the OpenAI model     |
+| Variable         | Required | Default          | Description                                |
+| ---              | ---      | ---              | ---                                        |
+| `OPENAI_API_KEY` | Yes      | --               | Your OpenAI API key                        |
+| `OPENAI_MODEL`   | No       | `gpt-6.1-terra`  | Override the OpenAI model                  |
+| `CORS_ORIGINS`   | No       | Built-in list    | Comma-separated allowed CORS origins       |
 
 ### Step 2 - Backend
 
@@ -88,7 +90,7 @@ cp .env.example .env
 cd backend
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements.lock
 uvicorn app:app --reload --port 8000
 ```
 
@@ -157,7 +159,7 @@ and `www.intercede-now.org`), the Render frontend origin, and `localhost:5173` /
 1. **News**: Google News Top Stories RSS is parsed for the top 3 US headlines
    (free, no API key required). Each headline includes its `title`, `link`,
    `source`, and `published` date.
-2. **Reasoning**: All 3 headlines are sent to `gpt-5-mini` (configurable via
+2. **Reasoning**: All 3 headlines are sent to `gpt-6.1-terra` (configurable via
    `OPENAI_MODEL`) with a Reformed Christian system prompt that instructs the
    model to:
    - Open each prayer with a varied Reformed address (e.g. *"Sovereign Lord..."*,
@@ -167,7 +169,11 @@ and `www.intercede-now.org`), the Render frontend origin, and `localhost:5173` /
    - Include a relevant ESV Bible verse with its reference (`esv_verse` + `esv_ref`)
    - Close with a doxological phrase
 3. **Display**: The Vite frontend renders news + prayer cards side-by-side in a
-   dark glassmorphism UI. After a successful fetch the Refresh button is locked
-   for 30 minutes; a live countdown (`mm:ss`) is shown on the button and the
-   lock is stored in `localStorage` so it survives page reloads. If the request
-   fails the button re-enables immediately with no cooldown applied.
+   dark glassmorphism UI. External content is rendered as plain text with
+   validated headline links. After a successful fetch the Refresh button is
+   locked for 30 minutes; a live countdown (`mm:ss`) is shown on the button and
+   the lock is stored in `localStorage` so it survives page reloads. If the
+   request fails the button re-enables immediately with no cooldown applied.
+4. **Caching and Safeguards**: Generated prayers are cached server-side for
+   30 minutes with non-blocking refresh coordination, rate limiting, and
+   standard HTTP security headers.
