@@ -107,4 +107,7 @@ def generate_prayers(headlines: list[dict]) -> list[dict]:
         }
         results.append({**llm_fields, **meta})
 
+    if headlines and not results:
+        raise ValueError("The model returned no valid prayer objects.")
+
     return results
