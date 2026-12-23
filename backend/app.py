@@ -150,7 +150,7 @@ class HealthResponse(BaseModel):
 
 
 @app.get("/api/health", response_model=HealthResponse)
-def health_check():
+async def health_check():
     """Health check endpoint."""
     return HealthResponse(status="healthy", message="Intercede API is running")
 
@@ -184,8 +184,19 @@ def get_prayers(request: Request):
     if now - _last_failure_timestamp < CACHE_FAILURE_COOLDOWN_SECONDS:
         raise HTTPException(status_code=_last_failure_status, detail=_last_failure_detail)
 
-    # Serialize cache refresh to prevent concurrent OpenAI call stampedes
-    with _cache_lock:
+    # Non-blocking lock acquisition prevents concurrent cache-miss callers from
+    # blocking worker threads while an upstream refresh is already in progress.
+    if not _cache_lock.acquire(blocking=False):
+        if _prayer_cache is not None:
+            logger.info("Serving stale cached prayers while refresh is in progress")
+            return _prayer_cache
+        raise HTTPException(
+            status_code=503,
+            detail="Prayers are currently being generated. Please try again shortly.",
+            headers={"Retry-After": "5"},
+        )
+
+    try:
         now = time.time()
         age = now - _cache_timestamp
         if _prayer_cache is not None and age < CACHE_TTL_SECONDS:
@@ -231,6 +242,8 @@ def get_prayers(request: Request):
                 status_code=_last_failure_status,
                 detail=_last_failure_detail,
             )
+    finally:
+        _cache_lock.release()
 
 
 @app.get("/api/records", include_in_schema=False)
