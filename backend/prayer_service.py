@@ -23,7 +23,11 @@ Be concise. Each prayer object should be brief and focused.
 
 For EACH headline, produce a JSON object with exactly these keys:
   "headline"   — the original headline text (unchanged)
-  "esv_verse"  — the ESV verse text only, no reference (e.g. "The Lord is near to the brokenhearted...")
+  "esv_verse"  — the ESV verse text only, no reference (e.g. "The Lord is near to the brokenhearted...").
+                 Choose a verse specifically matched to the headline's concrete theme (e.g. justice,
+                 governance, healing, stewardship, peacemaking, suffering); avoid generic fallback
+                 verses like "pray without ceasing" (1 Thessalonians 5:17) or repeating the same
+                 verse across headlines in a batch.
   "esv_ref"    — the scripture reference only (e.g. "Psalm 34:18")
   "reflection" — 1-2 sentences on God's sovereign hand over this event; theologically grounded,
                  not platitudinous

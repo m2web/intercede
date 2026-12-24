@@ -1,0 +1,20 @@
+- description: "Standard batch: geopolitical conflict, natural disaster, humanitarian need"
+  vars:
+    headlines: |
+      Ceasefire talks stall as humanitarian agencies warn of worsening food shortages
+      Magnitude 6.8 earthquake damages coastal towns, leaving thousands without power
+      Refugee families brace for freezing temperatures across overcrowded border camps
+
+- description: "Standard batch: polarizing politics, economy, public health"
+  vars:
+    headlines: |
+      Lawmakers clash over federal budget bill as shutdown deadline approaches
+      Central bank holds interest rates steady amid persistent housing affordability concerns
+      Health officials report surge in seasonal respiratory illnesses straining pediatric clinics
+
+- description: "Standard batch: medical breakthrough, religious liberty, local tragedy"
+  vars:
+    headlines: |
+      Researchers report promising trial results for new gene therapy targeting rare childhood disease
+      International observers raise alarm over new restrictions on house churches and religious gatherings
+      Community mourns after school bus crash injures several students in rural county

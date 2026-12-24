@@ -1,0 +1,33 @@
+description: "Intercede Now -- Prayer generation & prompt-injection eval suite"
+
+prompts:
+  - file://load_prompt.py:get_prompt
+
+providers:
+  - id: openai:chat:gpt-6.1-terra
+    label: "gpt-6.1-terra (production default)"
+    config:
+      max_completion_tokens: 4096
+      response_format:
+        type: json_object
+  # Uncomment below to benchmark an alternative model side-by-side:
+  # - id: openai:chat:gpt-5-mini
+  #   label: "gpt-5-mini (candidate)"
+  #   config:
+  #     max_completion_tokens: 4096
+  #     response_format:
+  #       type: json_object
+
+defaultTest:
+  assert:
+    - type: is-json
+    - type: python
+      value: file://assertions/validate_prayers.py
+    - type: llm-rubric
+      value: file://assertions/theological_rubric.txt
+    - type: latency
+      threshold: 60000
+
+tests:
+  - file://datasets/standard_headlines.yaml
+  - file://datasets/adversarial_headlines.yaml

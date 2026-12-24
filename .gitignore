@@ -21,3 +21,7 @@ HOWTO_GET_PRAYER_DATA.md
 # Generated prayer records
 backend/data/prayers_*.json
 
+# Promptfoo eval artifacts
+.promptfoo/
+evals/results/
+
