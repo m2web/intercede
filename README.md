@@ -35,10 +35,14 @@ intercede/
 +-- backend/              # Python FastAPI
 |   +-- .venv/            # Python virtual environment
 |   +-- app.py            # API routes + CORS config
-|   +-- news_service.py   # Google News RSS -> top 3 headlines
+|   +-- news_service.py   # Multi-feed RSS -> top 3 headlines
 |   +-- prayer_service.py # OpenAI -> Reformed prayers
+|   +-- storage_service.py # Timestamped JSON persistence + ZIP export
 |   +-- requirements.txt
 |   +-- requirements.lock # Pinned backend dependencies
++-- docs/
+|   +-- architecture.md   # Pipeline, endpoint contracts, and env vars
++-- evals/                # Promptfoo eval suite (JSON, theology, injection)
 +-- frontend/             # Vite (vanilla JS)
 |   +-- dist/             # Production build output
 |   +-- public/           # Static assets
@@ -177,3 +181,19 @@ and `www.intercede-now.org`), the Render frontend origin, and `localhost:5173` /
 4. **Caching and Safeguards**: Generated prayers are cached server-side for
    30 minutes with non-blocking refresh coordination, rate limiting, and
    standard HTTP security headers.
+
+For detailed pipeline diagrams, endpoint contracts, and environment variables,
+see [`docs/architecture.md`](docs/architecture.md).
+
+## Prompt Evaluations
+
+An on-demand [Promptfoo](https://www.promptfoo.dev/) eval suite lives in
+[`evals/`](evals/README.md). It loads `SYSTEM_PROMPT` directly from
+`backend/prayer_service.py` and tests 3-headline batches for JSON schema
+compliance, topic-specific ESV Scripture alignment, Reformed tone, and
+prompt-injection resilience.
+
+```bash
+promptfoo eval -c evals/promptfooconfig.yaml --env-file .env
+promptfoo view
+```
